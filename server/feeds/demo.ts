@@ -14,11 +14,11 @@ import type {
   SpawnRequest,
   SpawnResult,
   QuestCard,
-  SessionDetail,
-  SessionEntry
+  SessionDetail
 } from '@shared/types'
 import { managedIdFromTerminal } from '../managed/runner'
 import { createDemoManagedStore } from './demo-managed'
+import { demoChat } from './demo-mission'
 import { stampStateSince, type StateSinceMemory } from './state-since'
 
 const MINUTE = 60_000
@@ -181,19 +181,6 @@ function screenFor(id: string): string {
   return id === 'a6' ? QUESTION_SCREEN : SCREEN
 }
 
-function chat(now: number): SessionEntry[] {
-  const at = (minutesAgo: number): number => now - minutesAgo * MINUTE
-  return [
-    { role: 'user', text: 'Add the onboarding checklist from the spec. Keep it behind the new-team flag.', tools: [], at: at(42) },
-    { role: 'assistant', text: 'I will read the spec and the settings page first, then add the checklist component.', tools: [], at: at(42) },
-    { role: 'assistant', text: '', tools: ['Read', 'Read', 'Grep', 'Read'], at: at(40) },
-    { role: 'assistant', text: 'The checklist needs one new table for progress. I wrote the migration and the component with tests.', tools: [], at: at(31) },
-    { role: 'assistant', text: '', tools: ['Write', 'Write', 'Edit', 'Bash', 'Bash'], at: at(24) },
-    { role: 'user', text: 'Looks good. Run the migration on the dev database.', tools: [], at: at(3) },
-    { role: 'assistant', text: 'Running the migration now.', tools: ['Bash'], at: at(2) }
-  ]
-}
-
 export function demoSubscribe(listener: (snapshot: OfficeSnapshot) => void): () => void {
   demoListeners.add(listener)
   listener(officeSnapshot())
@@ -233,7 +220,7 @@ export async function demoSession(id: string, agent: OfficeAgent | null): Promis
   if (managed) {
     return managed
   }
-  return { id, entries: chat(Date.now()), screen: agent?.terminal ? screenFor(id) : null }
+  return { id, ...demoChat(id, Date.now()), screen: agent?.terminal ? screenFor(id) : null }
 }
 
 export async function demoCommand(terminal?: string, request?: CommandRequest): Promise<CommandResult> {
