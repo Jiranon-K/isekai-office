@@ -3,13 +3,13 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { MissionSummary, SessionEntry } from '@shared/types'
+import { typedText } from './injected'
 import { isPrompt, missionFrom, targetOf, type ToolCall, type Turn } from './mission'
 import { readTail, transcriptFolder } from './transcripts'
 
 const HISTORY_BYTES = 32 * 1024 * 1024
 const HISTORY_LIMIT = 200
 const CACHE_LIMIT = 8
-const HIDDEN_PREFIXES = ['<command-name>', '<local-command-', '<system-reminder>', '<task-notification>']
 const PASTE_TAG = /<\/?pasted_content[^>]*>/g
 
 type Block = { type?: string; text?: string; name?: string; id?: string; input?: unknown }
@@ -32,15 +32,24 @@ function blocksOf(content: unknown): Block[] {
   return Array.isArray(content) ? content.filter((block) => typeof block === 'object' && block !== null) : []
 }
 
-function textOf(content: unknown): string {
-  if (typeof content === 'string') {
-    return content.replace(PASTE_TAG, '').trim()
-  }
+function withoutPasteTags(text: string): string {
+  return text.replace(PASTE_TAG, '').trim()
+}
+
+function joinedText(content: unknown): string {
   return blocksOf(content)
     .filter((block) => block.type === 'text' && typeof block.text === 'string')
     .map((block) => (block.text ?? '').trim())
     .filter(Boolean)
     .join('\n\n')
+}
+
+function textOf(content: unknown): string {
+  return typeof content === 'string' ? withoutPasteTags(content) : joinedText(content)
+}
+
+function userTextOf(content: unknown): string {
+  return typeof content === 'string' ? withoutPasteTags(typedText(content)) : typedText(joinedText(content))
 }
 
 function callsOf(content: unknown, at: number | null): ToolCall[] {
@@ -53,10 +62,6 @@ function isHidden(record: Record<string, any>): boolean {
   return Boolean(record.isMeta || record.isSidechain || record.isCompactSummary)
 }
 
-function isHarnessText(text: string): boolean {
-  return HIDDEN_PREFIXES.some((prefix) => text.startsWith(prefix))
-}
-
 function timeOf(record: Record<string, any>): number | null {
   const at = Date.parse(record.timestamp)
   return Number.isNaN(at) ? null : at
@@ -67,8 +72,8 @@ function keyOf(record: Record<string, any>): { key?: string } {
 }
 
 function userTurn(record: Record<string, any>): Turn | null {
-  const text = textOf(record.message?.content)
-  if (text === '' || isHarnessText(text)) {
+  const text = userTextOf(record.message?.content)
+  if (text === '') {
     return null
   }
   return { ...keyOf(record), role: 'user', text, tools: [], at: timeOf(record), calls: [] }
