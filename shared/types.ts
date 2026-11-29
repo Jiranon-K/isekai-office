@@ -103,12 +103,25 @@ export type BoardSnapshot = {
   at: number
 }
 
-export type SessionEntry = { role: string; text: string; tools: string[]; at: number | null }
+export type SessionEntry = { key?: string; role: string; text: string; tools: string[]; at: number | null }
+
+export type MissionPrompts = { first: string; latest: string | null }
+
+export type MissionAction = {
+  id: string
+  tool: string
+  target: string | null
+  at: number | null
+  entryKey: string | null
+}
+
+export type MissionSummary = { prompts: MissionPrompts | null; actions: MissionAction[] }
 
 export type SessionDetail = {
   id: string
   entries: SessionEntry[]
   screen: string | null
+  mission?: MissionSummary | null
 }
 
 export type Choice = { number: number; label: string; selected: boolean }
