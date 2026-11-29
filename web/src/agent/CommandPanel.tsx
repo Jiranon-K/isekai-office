@@ -10,10 +10,12 @@ import { ChangedFilesSection } from './ChangedFilesSection'
 import { CommandComposer } from './CommandComposer'
 import { CompactButton } from './CompactButton'
 import { HandoffButton, HandoffCopyFallback } from './HandoffButton'
+import { MissionCard } from './MissionCard'
+import { missionOf } from './mission-logic'
 import { OrdersSection } from './OrdersSection'
 import { formatContextLoad, lastScreenLines, needsDecision, STATE_LABELS } from './panel-logic'
 import { PanelTabs, type PanelTab } from './PanelTabs'
-import { Transcript } from './Transcript'
+import { Transcript, type Jump } from './Transcript'
 import { useCommand } from './use-command'
 import { useSession } from './use-session'
 
@@ -106,6 +108,13 @@ export function CommandPanel({ agent, contextWindow, onHandoff, onClose }: Comma
   const readonly = agent.terminal === null || !caps.command
   const sending = command.status.kind === 'sending'
   const [tab, setTab] = useState<PanelTab>('chat')
+  const [summaryCollapsed, setSummaryCollapsed] = useState(false)
+  const [jump, setJump] = useState<Jump | null>(null)
+  const mission = missionOf(session.data, agent.id)
+
+  useEffect(() => {
+    setJump(null)
+  }, [agent.id])
 
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent): void {
@@ -126,9 +135,20 @@ export function CommandPanel({ agent, contextWindow, onHandoff, onClose }: Comma
       <PanelTabs tab={tab} onChange={setTab} />
       {tab === 'files' ? <ChangedFilesSection key={agent.id} agentId={agent.id} /> : null}
       {tab === 'orders' ? <OrdersSection agentId={agent.id} /> : null}
-      <div data-transcript-scroller="" data-off={tab !== 'chat'} className="flex flex-1 flex-col gap-3 overflow-y-auto p-3 data-[off=true]:hidden">
-        <Transcript key={agent.id} {...session} />
-        <ScreenBlock session={session.data} agent={agent} />
+      <div data-off={tab !== 'chat'} className="flex min-h-0 flex-1 flex-col data-[off=true]:hidden">
+        {mission ? (
+          <MissionCard
+            key={agent.id}
+            mission={mission}
+            collapsed={summaryCollapsed}
+            onToggle={() => setSummaryCollapsed((current) => !current)}
+            onJump={(entryKey) => setJump({ entryKey })}
+          />
+        ) : null}
+        <div data-transcript-scroller="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+          <Transcript key={agent.id} {...session} jump={jump} keepEndOnResize />
+          <ScreenBlock session={session.data} agent={agent} />
+        </div>
       </div>
       <footer className="flex flex-col gap-2 border-t p-3">
         {readonly ? (

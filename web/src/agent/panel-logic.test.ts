@@ -86,6 +86,16 @@ describe('panel logic', () => {
     expect(visibleStart(12, 40)).toBe(0)
   })
 
+  test('renders back to an earlier entry that must be shown', () => {
+    expect(visibleStart(48, 40, 0)).toBe(0)
+    expect(visibleStart(200, 40, 100)).toBe(100)
+  })
+
+  test('keeps the page when the entry to show is already inside it or missing', () => {
+    expect(visibleStart(48, 40, 30)).toBe(8)
+    expect(visibleStart(48, 40, -1)).toBe(8)
+  })
+
   test('the decision buttons lock while a command is sending', () => {
     expect(decisionLocked('sending', null, 10)).toBe(true)
   })

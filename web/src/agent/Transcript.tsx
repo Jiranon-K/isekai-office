@@ -7,7 +7,11 @@ import type { Loadable } from '@/lib/api'
 import { dayLabel, isNearEnd, startsNewDay, visibleStart } from './panel-logic'
 import { DayDivider, TranscriptEntry } from './TranscriptEntry'
 
-type TranscriptProps = Loadable<SessionDetail> & { retry(): void }
+export type Jump = { entryKey: string }
+
+type ChatView = { jump?: Jump | null; keepEndOnResize?: boolean }
+
+type TranscriptProps = Loadable<SessionDetail> & ChatView & { retry(): void }
 
 const PAGE_SIZE = 40
 
@@ -27,7 +31,7 @@ function latestKey(entries: SessionEntry[]): string {
   return last ? `${entries.length}:${last.at}:${last.text.length}:${last.tools.length}` : ''
 }
 
-function useStickToEnd(endRef: React.RefObject<HTMLLIElement | null>, latest: string): void {
+function useStickToEnd(endRef: React.RefObject<HTMLLIElement | null>, latest: string, keepEndOnResize: boolean): void {
   const pinned = useRef(true)
   const ready = latest !== ''
 
@@ -48,18 +52,43 @@ function useStickToEnd(endRef: React.RefObject<HTMLLIElement | null>, latest: st
       endRef.current?.scrollIntoView({ block: 'end' })
     }
   }, [endRef, latest])
+
+  useEffect(() => {
+    const scroller = endRef.current?.closest('[data-transcript-scroller]')
+    if (!scroller || !keepEndOnResize) {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) {
+        endRef.current?.scrollIntoView({ block: 'end' })
+      }
+    })
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [endRef, ready, keepEndOnResize])
 }
 
-function EntryList({ entries }: { entries: SessionEntry[] }): React.JSX.Element {
+function useScrollToMarked(listRef: React.RefObject<HTMLUListElement | null>, jump: Jump | null): void {
+  useEffect(() => {
+    if (jump) {
+      listRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })
+    }
+  }, [listRef, jump])
+}
+
+function EntryList({ entries, jump = null, keepEndOnResize = false }: ChatView & { entries: SessionEntry[] }): React.JSX.Element {
+  const listRef = useRef<HTMLUListElement>(null)
   const endRef = useRef<HTMLLIElement>(null)
   const [shown, setShown] = useState(PAGE_SIZE)
-  const start = visibleStart(entries.length, shown)
-  useStickToEnd(endRef, latestKey(entries))
+  const markedIndex = jump ? entries.findIndex((entry) => entry.key === jump.entryKey) : -1
+  const start = visibleStart(entries.length, shown, markedIndex)
+  useStickToEnd(endRef, latestKey(entries), keepEndOnResize)
+  useScrollToMarked(listRef, jump)
   return (
-    <ul aria-label="ประวัติแชท" className="flex flex-col gap-2">
+    <ul ref={listRef} aria-label="ประวัติแชท" className="flex flex-col gap-2">
       {start > 0 ? (
         <li className="flex justify-center">
-          <Button variant="outline" size="sm" onClick={() => setShown((current) => current + PAGE_SIZE)}>
+          <Button variant="outline" size="sm" onClick={() => setShown(entries.length - start + PAGE_SIZE)}>
             ดูข้อความก่อนหน้า ({start})
           </Button>
         </li>
@@ -68,9 +97,9 @@ function EntryList({ entries }: { entries: SessionEntry[] }): React.JSX.Element 
         const index = start + offset
         const day = startsNewDay(entries[index - 1]?.at, entry.at) ? dayLabel(entry.at) : null
         return (
-          <Fragment key={`${index}-${entry.role}`}>
+          <Fragment key={entry.key ?? `${index}-${entry.role}`}>
             {day ? <DayDivider label={day} /> : null}
-            <TranscriptEntry entry={entry} />
+            <TranscriptEntry entry={entry} marked={index === markedIndex} />
           </Fragment>
         )
       })}
@@ -79,7 +108,7 @@ function EntryList({ entries }: { entries: SessionEntry[] }): React.JSX.Element 
   )
 }
 
-export function Transcript({ data, error, loading, retry }: TranscriptProps): React.JSX.Element {
+export function Transcript({ data, error, loading, retry, jump, keepEndOnResize }: TranscriptProps): React.JSX.Element {
   const entryCount = data?.entries.length ?? 0
 
   if (!data && error) {
@@ -107,5 +136,5 @@ export function Transcript({ data, error, loading, retry }: TranscriptProps): Re
       </p>
     )
   }
-  return <EntryList entries={data.entries} />
+  return <EntryList entries={data.entries} jump={jump} keepEndOnResize={keepEndOnResize} />
 }
