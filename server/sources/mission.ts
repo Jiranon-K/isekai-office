@@ -8,7 +8,7 @@ const INTERRUPT_PREFIX = '[Request interrupted'
 
 export type ToolCall = { id: string | null; tool: string; target: string | null; at: number | null }
 
-export type Turn = SessionEntry & { calls: ToolCall[] }
+export type Turn = SessionEntry & { calls: ToolCall[]; queued?: { sourceKey: string | null } }
 
 function fieldOf(input: Record<string, unknown>, fields: string[]): string | null {
   const found = fields.map((field) => input[field]).find((value) => typeof value === 'string' && value.trim() !== '')

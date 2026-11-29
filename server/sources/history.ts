@@ -1,7 +1,6 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import type { MissionSummary, SessionEntry } from '@shared/types'
 import { typedText } from './injected'
 import { isPrompt, missionFrom, targetOf, type ToolCall, type Turn } from './mission'
@@ -79,6 +78,15 @@ function userTurn(record: Record<string, any>): Turn | null {
   return { ...keyOf(record), role: 'user', text, tools: [], at: timeOf(record), calls: [] }
 }
 
+function queuedTurn(record: Record<string, any>): Turn | null {
+  const attachment = record.attachment
+  if (attachment?.type !== 'queued_command' || attachment.commandMode !== 'prompt' || attachment.origin?.kind !== 'human') {
+    return null
+  }
+  const turn = userTurn({ ...record, message: { content: attachment.prompt } })
+  return turn && { ...turn, queued: { sourceKey: typeof attachment.source_uuid === 'string' ? attachment.source_uuid : null } }
+}
+
 function assistantTurn(record: Record<string, any>): Turn | null {
   const text = textOf(record.message?.content)
   const at = timeOf(record)
@@ -90,7 +98,7 @@ function assistantTurn(record: Record<string, any>): Turn | null {
 }
 
 function toTurn(line: string): Turn | null {
-  if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) {
+  if (!['"type":"user"', '"type":"assistant"', '"queued_command"'].some((marker) => line.includes(marker))) {
     return null
   }
   const record = parseLine(line)
@@ -99,6 +107,9 @@ function toTurn(line: string): Turn | null {
   }
   if (record.type === 'user') {
     return userTurn(record)
+  }
+  if (record.type === 'attachment') {
+    return queuedTurn(record)
   }
   return record.type === 'assistant' ? assistantTurn(record) : null
 }
@@ -142,7 +153,24 @@ function withoutRepeats(turns: Turn[]): Turn[] {
   })
 }
 
-function entryOf({ calls: _calls, ...entry }: Turn): SessionEntry {
+function isStoredCopy(neighbour: Turn | undefined, queued: Turn): boolean {
+  return neighbour !== undefined && neighbour.role === 'user' && !neighbour.queued && neighbour.text === queued.text
+}
+
+function withoutQueuedCopies(turns: Turn[]): Turn[] {
+  const keys = new Set(turns.map((turn) => turn.key))
+  return turns.filter((turn, index) => {
+    if (!turn.queued) {
+      return true
+    }
+    if (turn.queued.sourceKey !== null && keys.has(turn.queued.sourceKey)) {
+      return false
+    }
+    return !isStoredCopy(turns[index - 1], turn) && !isStoredCopy(turns[index + 1], turn)
+  })
+}
+
+function entryOf({ calls: _calls, queued: _queued, ...entry }: Turn): SessionEntry {
   return entry
 }
 
@@ -151,31 +179,37 @@ export function parseTranscript(text: string, limit = HISTORY_LIMIT, earlierProm
     .split('\n')
     .map(toTurn)
     .filter((turn) => turn !== null)
-  const turns = mergeToolRuns(withoutRepeats(parsed), joinTurns)
+  const turns = mergeToolRuns(withoutQueuedCopies(withoutRepeats(parsed)), joinTurns)
   const loaded = turns.slice(-limit)
   return { entries: loaded.map(entryOf), mission: missionFrom(turns, loaded.length, earlierPrompt) }
 }
 
-async function firstPromptBefore(path: string, end: number): Promise<Turn | null> {
-  const input = createReadStream(path)
-  const lines = createInterface({ input, crlfDelay: Infinity })
-  let offset = 0
-  try {
-    for await (const line of lines) {
-      if (offset > end) {
-        return null
-      }
-      const turn = toTurn(line)
-      if (turn && isPrompt(turn)) {
-        return turn
-      }
-      offset += Buffer.byteLength(line) + 1
-    }
-    return null
-  } finally {
-    lines.close()
-    input.destroy()
+async function* linesOf(path: string): AsyncGenerator<string> {
+  let pending = ''
+  for await (const chunk of createReadStream(path, { encoding: 'utf8' })) {
+    const [continued = '', ...following] = String(chunk).split('\n')
+    const lines = [pending + continued, ...following]
+    pending = lines.pop() ?? ''
+    yield* lines
   }
+  if (pending !== '') {
+    yield pending
+  }
+}
+
+async function firstPromptBefore(path: string, end: number): Promise<Turn | null> {
+  let offset = 0
+  for await (const line of linesOf(path)) {
+    if (offset > end) {
+      return null
+    }
+    const turn = toTurn(line)
+    if (turn && isPrompt(turn)) {
+      return turn
+    }
+    offset += Buffer.byteLength(line) + 1
+  }
+  return null
 }
 
 async function readTranscript(path: string, size: number, tailBytes: number): Promise<Transcript> {
