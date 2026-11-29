@@ -16,9 +16,11 @@ function ToolBadges({ tools }: { tools: string[] }): React.JSX.Element {
   )
 }
 
-function ToolLine({ tools }: { tools: string[] }): React.JSX.Element {
+const MARK = 'ring-2 ring-primary'
+
+function ToolLine({ tools, marked }: { tools: string[]; marked: boolean }): React.JSX.Element {
   return (
-    <li className="flex flex-wrap items-center gap-1 px-1 text-caption text-muted-foreground">
+    <li aria-current={marked || undefined} className={cn('flex flex-wrap items-center gap-1 rounded-sm px-1 text-caption text-muted-foreground', marked && MARK)}>
       <span>ใช้</span>
       <ToolBadges tools={tools} />
     </li>
@@ -55,14 +57,14 @@ export function DayDivider({ label }: { label: string }): React.JSX.Element {
   )
 }
 
-export function TranscriptEntry({ entry }: { entry: SessionEntry }): React.JSX.Element {
+export function TranscriptEntry({ entry, marked = false }: { entry: SessionEntry; marked?: boolean }): React.JSX.Element {
   const fromUser = entry.role === 'user'
   const time = formatTime(entry.at)
   if (!entry.text) {
-    return <ToolLine tools={entry.tools} />
+    return <ToolLine tools={entry.tools} marked={marked} />
   }
   return (
-    <li className={cn('flex flex-col gap-1 rounded-md border px-3 py-2', fromUser ? 'bg-muted' : 'bg-card')}>
+    <li aria-current={marked || undefined} className={cn('flex flex-col gap-1 rounded-md border px-3 py-2', fromUser ? 'bg-muted' : 'bg-card', marked && MARK)}>
       <span className="flex items-baseline justify-between gap-2 text-caption">
         {fromUser ? 'คุณ' : 'Claude'}
         {time ? <time className="font-normal text-muted-foreground tabular-nums">{time}</time> : null}

@@ -78,6 +78,7 @@ export function startsNewDay(previous: number | null | undefined, current: numbe
   return previous === null || previous === undefined || dayLabel(previous) !== dayLabel(current)
 }
 
-export function visibleStart(total: number, shown: number): number {
-  return Math.max(0, total - shown)
+export function visibleStart(total: number, shown: number, mustShow = -1): number {
+  const start = Math.max(0, total - shown)
+  return mustShow < 0 ? start : Math.min(start, mustShow)
 }
