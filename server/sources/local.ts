@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OfficeAgent, SessionDetail, SourceAgent } from '@shared/types'
 import { createManagedRunner, isLocalInteractiveEnabled, type ManagedRunner } from '../managed/runner'
-import { historyAt } from './history'
+import { sessionTranscript, transcriptAt } from './history'
 import { baseNameOf, localFacts, titleFrom, type LocalFacts } from './local-facts'
 import { createRecentFiles, type RecentFile, type RecentFilesOptions } from './recent-files'
 import { applyHint, hintStore, type HintStore } from './hints'
@@ -120,14 +120,23 @@ export function createLocalSource(options: LocalOptions): SessionSource {
     return managed ? mergeManagedAndExternal(managed.listAgents(), external) : external
   }
 
+  async function withTranscript(detail: SessionDetail): Promise<SessionDetail> {
+    const agent = managed?.listAgents().find((candidate) => candidate.id === detail.id)
+    if (!agent?.worktree || !agent.session) {
+      return detail
+    }
+    const transcript = await sessionTranscript(agent.worktree, agent.session, options.projectsDir)
+    return transcript ? { ...detail, ...transcript } : detail
+  }
+
   async function readSession(id: string): Promise<SessionDetail> {
     const managedSession = managed?.readSession(id) ?? null
     if (managedSession) {
-      return managedSession
+      return withTranscript(managedSession)
     }
     const file = (await recent.list()).find((candidate) => candidate.id === id)
-    const entries = file ? ((await historyAt(file.path)) ?? []) : []
-    return { id, entries, screen: null }
+    const transcript = file ? await transcriptAt(file.path) : null
+    return { id, entries: [], screen: null, ...transcript }
   }
 
   const interactive = managed !== null

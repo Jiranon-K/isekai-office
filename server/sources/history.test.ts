@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mergeToolRuns, parseHistory, sessionHistory } from './history'
+import type { SessionEntry } from '@shared/types'
+import { mergeToolRuns, parseTranscript, sessionTranscript } from './history'
 import { transcriptFolder } from './transcripts'
 
 const AT = '2026-11-25T03:00:00.000Z'
@@ -13,6 +14,10 @@ function userLine(content: unknown, extra: Record<string, unknown> = {}): string
 
 function assistantLine(content: unknown, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ type: 'assistant', timestamp: AT, message: { role: 'assistant', content }, ...extra })
+}
+
+function parseHistory(text: string, limit?: number): SessionEntry[] {
+  return parseTranscript(text, limit).entries
 }
 
 function toolUse(name: string): { type: string; name: string } {
@@ -91,11 +96,11 @@ describe('session history file', () => {
   })
 
   test('reads the transcript of the named session', async () => {
-    const history = await sessionHistory(worktree, 'abc', projectsDir)
-    expect(history?.map((entry) => entry.text)).toEqual(['hello', 'hi'])
+    const transcript = await sessionTranscript(worktree, 'abc', projectsDir)
+    expect(transcript?.entries.map((entry) => entry.text)).toEqual(['hello', 'hi'])
   })
 
   test('is null when the session has no transcript file', async () => {
-    expect(await sessionHistory(worktree, 'missing', projectsDir)).toBeNull()
+    expect(await sessionTranscript(worktree, 'missing', projectsDir)).toBeNull()
   })
 })

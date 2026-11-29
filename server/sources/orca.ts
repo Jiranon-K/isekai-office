@@ -10,7 +10,7 @@ import type {
   SpawnRequest,
   SpawnResult
 } from '@shared/types'
-import { mergeToolRuns, sessionHistory } from './history'
+import { mergeToolRuns, sessionTranscript, type Transcript } from './history'
 import { runJson } from './run'
 import type { SessionSource } from './source'
 import { sessionContext } from './transcripts'
@@ -162,17 +162,17 @@ async function readScreen(terminal: string): Promise<string | null> {
     .catch(() => null)
 }
 
-async function historyFor(agent: OfficeAgent | null): Promise<SessionEntry[] | null> {
+async function transcriptFor(agent: OfficeAgent | null): Promise<Transcript | null> {
   if (!agent?.worktree || !agent.session) {
     return null
   }
-  return sessionHistory(agent.worktree, agent.session)
+  return sessionTranscript(agent.worktree, agent.session)
 }
 
 export async function readSession(id: string, agent: OfficeAgent | null): Promise<SessionDetail> {
-  const entries = (await historyFor(agent)) ?? (await orcaEntries(id))
+  const transcript = (await transcriptFor(agent)) ?? { entries: await orcaEntries(id) }
   const screen = agent?.terminal ? await readScreen(agent.terminal) : null
-  return { id, entries, screen }
+  return { id, ...transcript, screen }
 }
 
 export function sendArgs(terminal: string, request: CommandRequest): string[] | null {

@@ -1,16 +1,22 @@
+import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { SessionEntry } from '@shared/types'
+import { createInterface } from 'node:readline'
+import type { MissionSummary, SessionEntry } from '@shared/types'
+import { isPrompt, missionFrom, targetOf, type ToolCall, type Turn } from './mission'
 import { readTail, transcriptFolder } from './transcripts'
 
 const HISTORY_BYTES = 32 * 1024 * 1024
 const HISTORY_LIMIT = 200
+const CACHE_LIMIT = 8
 const HIDDEN_PREFIXES = ['<command-name>', '<local-command-', '<system-reminder>', '<task-notification>']
 const PASTE_TAG = /<\/?pasted_content[^>]*>/g
 
-type Block = { type?: string; text?: string; name?: string }
+type Block = { type?: string; text?: string; name?: string; id?: string; input?: unknown }
 
-type CacheEntry = { key: string; entries: SessionEntry[] }
+export type Transcript = { entries: SessionEntry[]; mission: MissionSummary }
+
+type CacheEntry = { key: string; transcript: Transcript }
 
 const cache = new Map<string, CacheEntry>()
 
@@ -37,10 +43,10 @@ function textOf(content: unknown): string {
     .join('\n\n')
 }
 
-function toolsOf(content: unknown): string[] {
+function callsOf(content: unknown, at: number | null): ToolCall[] {
   return blocksOf(content)
     .filter((block) => block.type === 'tool_use' && typeof block.name === 'string')
-    .map((block) => block.name ?? '')
+    .map((block) => ({ id: block.id ?? null, tool: block.name ?? '', target: targetOf(block.input), at }))
 }
 
 function isHidden(record: Record<string, any>): boolean {
@@ -56,24 +62,29 @@ function timeOf(record: Record<string, any>): number | null {
   return Number.isNaN(at) ? null : at
 }
 
-function userEntry(record: Record<string, any>): SessionEntry | null {
+function keyOf(record: Record<string, any>): { key?: string } {
+  return typeof record.uuid === 'string' ? { key: record.uuid } : {}
+}
+
+function userTurn(record: Record<string, any>): Turn | null {
   const text = textOf(record.message?.content)
   if (text === '' || isHarnessText(text)) {
     return null
   }
-  return { role: 'user', text, tools: [], at: timeOf(record) }
+  return { ...keyOf(record), role: 'user', text, tools: [], at: timeOf(record), calls: [] }
 }
 
-function assistantEntry(record: Record<string, any>): SessionEntry | null {
+function assistantTurn(record: Record<string, any>): Turn | null {
   const text = textOf(record.message?.content)
-  const tools = toolsOf(record.message?.content)
-  if (text === '' && tools.length === 0) {
+  const at = timeOf(record)
+  const calls = callsOf(record.message?.content, at)
+  if (text === '' && calls.length === 0) {
     return null
   }
-  return { role: 'assistant', text, tools, at: timeOf(record) }
+  return { ...keyOf(record), role: 'assistant', text, tools: calls.map((call) => call.tool), at, calls }
 }
 
-function toEntry(line: string): SessionEntry | null {
+function toTurn(line: string): Turn | null {
   if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) {
     return null
   }
@@ -82,21 +93,29 @@ function toEntry(line: string): SessionEntry | null {
     return null
   }
   if (record.type === 'user') {
-    return userEntry(record)
+    return userTurn(record)
   }
-  return record.type === 'assistant' ? assistantEntry(record) : null
+  return record.type === 'assistant' ? assistantTurn(record) : null
 }
 
-function isToolRun(entry: SessionEntry | undefined): entry is SessionEntry {
-  return entry !== undefined && entry.role === 'assistant' && entry.text === ''
+function isToolRun(entry: SessionEntry): boolean {
+  return entry.role === 'assistant' && entry.text === ''
 }
 
-export function mergeToolRuns(entries: SessionEntry[]): SessionEntry[] {
-  const merged: SessionEntry[] = []
+function joinTools<Entry extends SessionEntry>(previous: Entry, next: Entry): Entry {
+  return { ...previous, tools: [...previous.tools, ...next.tools], at: next.at }
+}
+
+function joinTurns(previous: Turn, next: Turn): Turn {
+  return { ...joinTools(previous, next), calls: [...previous.calls, ...next.calls] }
+}
+
+export function mergeToolRuns<Entry extends SessionEntry>(entries: Entry[], join: (previous: Entry, next: Entry) => Entry = joinTools): Entry[] {
+  const merged: Entry[] = []
   for (const entry of entries) {
     const previous = merged.at(-1)
-    if (isToolRun(entry) && isToolRun(previous)) {
-      merged[merged.length - 1] = { ...previous, tools: [...previous.tools, ...entry.tools], at: entry.at }
+    if (previous && isToolRun(entry) && isToolRun(previous)) {
+      merged[merged.length - 1] = join(previous, entry)
       continue
     }
     merged.push(entry)
@@ -104,29 +123,86 @@ export function mergeToolRuns(entries: SessionEntry[]): SessionEntry[] {
   return merged
 }
 
-export function parseHistory(text: string, limit = HISTORY_LIMIT): SessionEntry[] {
-  const entries = text
+function withoutRepeats(turns: Turn[]): Turn[] {
+  const seen = new Set<string>()
+  return turns.filter((turn) => {
+    if (turn.key === undefined) {
+      return true
+    }
+    if (seen.has(turn.key)) {
+      return false
+    }
+    seen.add(turn.key)
+    return true
+  })
+}
+
+function entryOf({ calls: _calls, ...entry }: Turn): SessionEntry {
+  return entry
+}
+
+export function parseTranscript(text: string, limit = HISTORY_LIMIT, earlierPrompt: Turn | null = null): Transcript {
+  const parsed = text
     .split('\n')
-    .map(toEntry)
-    .filter((entry) => entry !== null)
-  return mergeToolRuns(entries).slice(-limit)
+    .map(toTurn)
+    .filter((turn) => turn !== null)
+  const turns = mergeToolRuns(withoutRepeats(parsed), joinTurns)
+  const loaded = turns.slice(-limit)
+  return { entries: loaded.map(entryOf), mission: missionFrom(turns, loaded.length, earlierPrompt) }
 }
 
-export async function sessionHistory(worktree: string, session: string, projectsDir?: string): Promise<SessionEntry[] | null> {
-  return historyAt(join(transcriptFolder(worktree, projectsDir), `${session}.jsonl`))
+async function firstPromptBefore(path: string, end: number): Promise<Turn | null> {
+  const input = createReadStream(path)
+  const lines = createInterface({ input, crlfDelay: Infinity })
+  let offset = 0
+  try {
+    for await (const line of lines) {
+      if (offset > end) {
+        return null
+      }
+      const turn = toTurn(line)
+      if (turn && isPrompt(turn)) {
+        return turn
+      }
+      offset += Buffer.byteLength(line) + 1
+    }
+    return null
+  } finally {
+    lines.close()
+    input.destroy()
+  }
 }
 
-export async function historyAt(path: string): Promise<SessionEntry[] | null> {
+async function readTranscript(path: string, size: number, tailBytes: number): Promise<Transcript> {
+  const earlierPrompt = size > tailBytes ? await firstPromptBefore(path, size - tailBytes) : null
+  return parseTranscript(await readTail(path, size, tailBytes), HISTORY_LIMIT, earlierPrompt)
+}
+
+function remember(path: string, entry: CacheEntry): void {
+  cache.delete(path)
+  cache.set(path, entry)
+  const [oldest] = cache.keys()
+  if (cache.size > CACHE_LIMIT && oldest !== undefined) {
+    cache.delete(oldest)
+  }
+}
+
+export async function transcriptAt(path: string, tailBytes = HISTORY_BYTES): Promise<Transcript | null> {
   const info = await stat(path).catch(() => null)
   if (!info) {
     return null
   }
-  const key = `${info.mtimeMs}:${info.size}`
+  const key = `${info.mtimeMs}:${info.size}:${tailBytes}`
   const cached = cache.get(path)
-  if (cached?.key === key) {
-    return cached.entries
-  }
-  const entries = parseHistory(await readTail(path, info.size, HISTORY_BYTES))
-  cache.set(path, { key, entries })
-  return entries
+  const transcript = cached?.key === key ? cached.transcript : await readTranscript(path, info.size, tailBytes)
+  remember(path, { key, transcript })
+  return transcript
+}
+
+export async function sessionTranscript(worktree: string, session: string, projectsDir?: string): Promise<Transcript | null> {
+  return transcriptAt(join(transcriptFolder(worktree, projectsDir), `${session}.jsonl`))
+}
+
+export async function historyAt(path: string): Promise<SessionEntry[] | null> {
+  return (await transcriptAt(path))?.entries ?? null
 }
